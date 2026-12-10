@@ -71,6 +71,12 @@ class GenerationService(
                 .random()
         }
 
+        @JvmStatic
+        fun summaryPrompt(instruction: String, reference: String, text: String) =
+            "${instruction.trimEnd()}\n$reference\n${text.trim()}"
+
+        const val SUMMARY_MODEL = "gpt-6.2-sol"
+
         const val STUDY_ATTEMPTS = 3
 
         @JvmStatic
@@ -95,7 +101,7 @@ class GenerationService(
         val verses = book.getVerses()!![number - 1]
 
         val text = fetchText("${book.getKey()!!}+$chapter")
-        val summary = summarise(text)
+        val summary = summarise("${book.getName()!!} $chapter", text)
 
         val icon = book.getIcons()!![chapter.toInt() - 1]
 
@@ -258,8 +264,6 @@ class GenerationService(
         return prompt
     }
 
-
-
     private fun fetchText(passageId: String): String {
         log.info { "Attempting to fetch text for $passageId" }
         val url = "${api.getBaseUrl()}/$passageId?single_chapter_book_matching=indifferent"
@@ -272,17 +276,17 @@ class GenerationService(
         return jsonNode["text"].asText()
     }
 
-     private fun summarise(text: String): String {
-         log.info { "Asking ChatGPT for text summary [${text.substring(0, 20)}...]" }
+    private fun summarise(reference: String, text: String): String {
+        log.info { "Requesting daily summary from OpenAI [$reference]" }
 
-         val devPrompt: String = chat.getDaily()!!.getPromptDeveloper()!!
-         val userPrompt: String = chat.getDaily()!!.getPromptUser()!! + text
+        val devPrompt: String = chat.getDaily()!!.getPromptDeveloper()!!
+        val userPrompt: String = summaryPrompt(chat.getDaily()!!.getPromptUser()!!, reference, text)
 
-         var summary = ""
-         message(devPrompt, userPrompt).forEach { x: String? -> summary += x }
+        var summary = ""
+        message(devPrompt, userPrompt, ChatModel.of(SUMMARY_MODEL)).forEach { x: String? -> summary += x }
 
-         return summary
-     }
+        return summary
+    }
 
     /** Generate a vector embedding for a passage summary */
     fun embedding(summary: String): FloatArray {
@@ -290,9 +294,9 @@ class GenerationService(
     }
 
     // question :: move to chat gpt utilities?
-    private fun createParams(devPrompt: String, userPrompt: String): ChatCompletionCreateParams{
+    private fun createParams(devPrompt: String, userPrompt: String, model: ChatModel): ChatCompletionCreateParams{
         return ChatCompletionCreateParams.builder()
-            .model(ChatModel.GPT_4O_MINI)
+            .model(model)
             .maxCompletionTokens(2048)
             .addDeveloperMessage(devPrompt)
             .addUserMessage(userPrompt)
@@ -300,9 +304,9 @@ class GenerationService(
     }
 
     // question :: move to chat gpt utilities?
-    private fun message(devPrompt: String, userPrompt: String): Stream<String> {
+    private fun message(devPrompt: String, userPrompt: String, model: ChatModel = ChatModel.GPT_4O_MINI): Stream<String> {
         return client.chat().completions()
-            .create(createParams(devPrompt, userPrompt)).choices().stream()
+            .create(createParams(devPrompt, userPrompt, model)).choices().stream()
             .flatMap { choice: ChatCompletion.Choice -> choice.message().content().stream() }
     }
 
