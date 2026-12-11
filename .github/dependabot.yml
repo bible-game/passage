@@ -9,6 +9,9 @@ updates:
       interval: weekly
     commit-message:
       prefix: "[deps]"
+    ignore:
+      - dependency-name: "org.springframework.boot*"
+        update-types: [ "version-update:semver-major" ]
     groups:
       minor-and-patch:
         applies-to: version-updates
