@@ -24,3 +24,8 @@ spring:
   ai:
     openai:
       api-key: "${OPENAI_KEY}"
+  autoconfigure: # gracefully exclude redis
+    exclude:
+      - org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.redis.RedisReactiveAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration

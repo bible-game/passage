@@ -18,14 +18,47 @@ private val log = KotlinLogging.logger {}
 @RequestMapping("/study")
 class StudyController(private val service: StudyService) {
 
-    /** Returns the study for a given passage */
-    @GetMapping("/{passageKey}")
-    fun getStudy(@PathVariable passageKey: String): ResponseEntity<Any> {
+    /** Returns which of a passage's studies exist so far, e.g. [1, 2] */
+    @GetMapping("/{passageKey}/versions")
+    fun getVersions(@PathVariable passageKey: String): ResponseEntity<Any> {
         return try {
-            log.info { "Study request received for $passageKey" }
-            val response: Study = service.retrieveStudy(passageKey)
+            ResponseEntity.ok(mapOf("versions" to service.versions(passageKey), "max" to service.maxVersions(passageKey)))
+
+        } catch (e: IllegalArgumentException) {
+            log.warn { e.message }
+            ResponseEntity.badRequest().body(mapOf("error" to e.message))
+        } catch (e: Exception) {
+            log.error { e.message }
+            ResponseEntity.status(502).body(mapOf("error" to "Couldn't list the studies"))
+        }
+    }
+
+    /**
+     * Returns a study of a given passage: the first, a later one for a player who has done the ones before, or (as
+     * version 0) the chapter's retired original, for a player who did it
+     */
+    @GetMapping("/{passageKey}")
+    fun getStudy(
+        @PathVariable passageKey: String,
+        @RequestParam("version", defaultValue = "1") version: Int): ResponseEntity<Any> {
+        if (version !in Study.ORIGINAL..Study.MAX_VERSIONS) return ResponseEntity.badRequest().body(mapOf("error" to "No such study version"))
+        return try {
+            log.info { "Study request received for $passageKey (version $version)" }
+            val response: Study = service.retrieveStudy(passageKey, version)
 
             ResponseEntity.ok(response)
+
+        } catch (e: StudyLimitException) {
+            log.warn { e.message }
+            ResponseEntity.status(429).body(mapOf("error" to "Lots of new studies are being written just now. Try again in a little while."))
+
+        } catch (e: StudyNotFoundException) {
+            log.warn { e.message }
+            ResponseEntity.status(404).body(mapOf("error" to "No such study"))
+
+        } catch (e: IllegalArgumentException) {
+            log.warn { e.message }
+            ResponseEntity.badRequest().body(mapOf("error" to e.message))
 
         } catch (e: Exception) {
             log.error { e.message } // TODO :: implement proper err handle
@@ -33,7 +66,22 @@ class StudyController(private val service: StudyService) {
         }
     }
 
-    /** Returns the summary grade for a given passage */
+    /** Returns which of a study's key points a summary covers, as positions from 0 */
+    @GetMapping("/summary/{passageKey}")
+    fun checkSummary(
+        @RequestParam("text") text: String,
+        @PathVariable passageKey: String,
+        @RequestParam("version", defaultValue = "1") version: Int): ResponseEntity<Any> {
+        return try {
+            log.info { "Summary check received for $passageKey (version $version)" }
+            ResponseEntity.ok(mapOf("covered" to service.checkSummary(text, passageKey, version)))
+        } catch (e: Exception) {
+            log.error { e.message }
+            ResponseEntity.status(502).body(mapOf("error" to "Couldn't check the summary"))
+        }
+    }
+
+    /** Returns the summary grade for a given passage: retired, for webapps from before key points */
     @GetMapping("/grade/{passageKey}")
     fun getSummaryGrade(
         @RequestParam("summary") summary: String,
