@@ -5,6 +5,7 @@ import game.bible.config.model.domain.BibleConfig.BibleTestamentConfig.BibleDivi
 import game.bible.passage.study.Event
 import game.bible.passage.study.KeyPoint
 import game.bible.passage.study.Question
+import game.bible.passage.study.Study
 import kotlin.random.RandomKt
 import spock.lang.Specification
 
@@ -190,6 +191,33 @@ class GenerationServiceSpec extends Specification {
         "a blank event"         | ["a": 1, "b": 2, "c": 3, "d": 4, " ": 5]
     }
 
+    def "should ask for four to six events by the chapter's length"() {
+        expect:
+        GenerationService.eventsFor(verses) == count
+        GenerationService.eventsPrompt(verses).contains("exactly $count main events")
+
+        where:
+        verses | count
+        2      | 4
+        12     | 4
+        13     | 5
+        30     | 5
+        31     | 6
+        176    | 6
+    }
+
+    def "should take as many events as the chapter's length asks for, and no other number"() {
+        expect:
+        (GenerationService.orderedEvents(events(reply), verses) != null) == accepted
+
+        where:
+        verses | reply                                                    | accepted
+        10     | ["a": 1, "b": 2, "c": 3, "d": 4]                         | true
+        10     | ["a": 1, "b": 2, "c": 3, "d": 4, "e": 5]                 | false
+        40     | ["a": 1, "b": 2, "c": 3, "d": 4, "e": 5, "f": 6]         | true
+        40     | ["a": 1, "b": 2, "c": 3, "d": 4, "e": 5]                 | false
+    }
+
     def "should refuse two events that read the same"() {
         expect:
         GenerationService.orderedEvents([new Event("Eli sleeps", 1), new Event("eli sleeps ", 2), new Event("c", 3),
@@ -234,6 +262,25 @@ class GenerationServiceSpec extends Specification {
         "  Naomi   loses her family in Moab  "   | true
     }
 
+    def "should tell a later study the earlier questions and events, once each"() {
+        given:
+        def first = new Study("Ruth1", [], [], [], "", 1)
+        first.questions = [new Question("Where does Naomi go?", "Moab", "Bethlehem", "Egypt", "Bethlehem", "6")]
+        first.events = [new Event("Naomi loses her family", 5), new Event("Ruth stays with Naomi", 16)]
+        def second = new Study("Ruth1", [], [], [], "", 2)
+        second.questions = [new Question("Who goes back?", "Orpah", "Ruth", "Boaz", "Orpah", "14")]
+        second.events = [new Event("Ruth stays with Naomi", 16)]
+
+        when:
+        def prompt = GenerationService.laterPrompt([first, second])
+
+        then:
+        prompt.contains("- Where does Naomi go?\n- Who goes back?")
+        prompt.contains("- Naomi loses her family\n- Ruth stays with Naomi")
+        prompt.count("Ruth stays with Naomi") == 1
+        prompt.contains("never the same thing in new words")
+    }
+
     def "should number the key points for the judge and check only a summary's first 50 words"() {
         when:
         def prompt = GenerationService.judgePrompt(points("Naomi loses her family", "Ruth stays"), (1..80).collect { "w$it" }.join("  "))
@@ -255,4 +302,18 @@ class GenerationServiceSpec extends Specification {
         '{}'                               | []
     }
 
+    def "should allow a chapter one study per five verses, from one to ten"() {
+        expect:
+        GenerationService.studiesFor(verses) == studies
+
+        where:
+        verses | studies
+        2      | 1
+        5      | 1
+        6      | 2
+        22     | 5
+        31     | 7
+        50     | 10
+        176    | 10
+    }
 }

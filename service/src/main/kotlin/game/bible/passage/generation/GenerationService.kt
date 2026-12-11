@@ -34,6 +34,8 @@ import org.springframework.ai.openai.api.OpenAiAudioApi.SpeechRequest.AudioRespo
 import org.springframework.ai.openai.api.OpenAiAudioApi.SpeechRequest.Voice.ALLOY
 import org.springframework.ai.openai.api.OpenAiAudioApi.TtsModel.TTS_1_HD
 import org.springframework.ai.openai.audio.speech.SpeechPrompt
+import org.springframework.beans.factory.ObjectProvider
+import org.springframework.dao.DataAccessException
 import org.springframework.data.redis.core.ScanOptions
 import org.springframework.data.redis.core.StringRedisTemplate
 import org.springframework.stereotype.Service
@@ -58,7 +60,7 @@ class GenerationService(
     private val restClient: RestClient,
     private val speech: OpenAiAudioSpeechModel,
     private val embedding: OpenAiEmbeddingModel,
-    private val redis: StringRedisTemplate
+    private val redis: ObjectProvider<StringRedisTemplate>
 ) {
 
     companion object {
@@ -80,13 +82,43 @@ class GenerationService(
         fun summaryPrompt(instruction: String, reference: String, text: String) =
             "${instruction.trimEnd()}\n$reference\n${text.trim()}"
 
+        /** What newer studies are told about the older ones to minimise overlap */
+        @JvmStatic
+        fun laterPrompt(earlier: List<Study>): String {
+            val questions = earlier.flatMap { it.questions }.map { "- ${it.content}" }.distinct()
+            val events = earlier.flatMap { it.events }.map { "- ${it.text}" }.distinct()
+            return "\n\nPlayers who take this study have already done an earlier study of this chapter. " +
+                "Write a fresh one for them.\n" +
+                "Ask about different moments and details from these earlier questions, and never the same thing in new words:\n" +
+                questions.joinToString("\n") + "\n" +
+                "Where the chapter has enough main events, choose ones that differ from these earlier ones; " +
+                "if it doesn't, reuse the clearest of them:\n" +
+                events.joinToString("\n")
+        }
+
         const val SUMMARY_MODEL = "gpt-6.2-sol"
 
         const val STUDY_ATTEMPTS = 3
 
         const val QUESTION_COUNT = 3
 
-        const val EVENT_COUNT = 5
+        @JvmStatic
+        fun eventsFor(verses: Int): Int = when {
+            verses <= 12 -> 4
+            verses <= 30 -> 5
+            else -> 6
+        }
+
+        /** Asks for as many events as the chapter's length calls for */
+        @JvmStatic
+        fun eventsPrompt(verses: Int) = "\n\nList exactly ${eventsFor(verses)} main events."
+
+        /** Verses a chapter needs for each study it can have: fewer, and later studies would only reword earlier ones */
+        const val VERSES_PER_STUDY = 5
+
+        /** How many studies a chapter of so many verses can have: one per [VERSES_PER_STUDY], from 1 to the most any can */
+        @JvmStatic
+        fun studiesFor(verses: Int): Int = ((verses + VERSES_PER_STUDY - 1) / VERSES_PER_STUDY).coerceIn(1, Study.MAX_VERSIONS)
 
         val KEY_POINT_COUNT = 2..4
 
@@ -151,7 +183,7 @@ Reply with the numbers of the covered points."""
          */
         @JvmStatic
         fun orderedEvents(events: List<Event>, verseCount: Int): List<Event>? {
-            if (events.size != EVENT_COUNT) return null
+            if (events.size != eventsFor(verseCount)) return null
             if (events.any { it.verse !in 1..verseCount || it.text.isBlank() }) return null
             if (events.map { it.verse }.toSet().size < events.size) return null
             if (events.map { it.text.trim().lowercase() }.toSet().size < events.size) return null
@@ -258,9 +290,16 @@ Reply with the numbers of the covered points."""
         return Passage(date, book.getName()!!, chapter, "", summary, verses, icon, text)
     }
 
+    /** The latest prompt rewritten from feedback, or null to use the configured one (always, without Redis) */
     fun getLatestPrompt(prefix: Prompt): String? {
+        val redis = redis.ifAvailable ?: return null
         val fullPrefix = "${prefix}:"
-        val existingKeys = findKeysWithPrefix(fullPrefix)
+        val existingKeys = try {
+            findKeysWithPrefix(redis, fullPrefix)
+        } catch (e: DataAccessException) {
+            log.warn { "Couldn't reach Redis for a rewritten [$prefix] prompt, so using the configured one: ${e.message}" }
+            return null
+        }
 
         var cachedPrompt: String? = null
         val latestKey = existingKeys.maxOrNull()
@@ -274,7 +313,7 @@ Reply with the numbers of the covered points."""
         return cachedPrompt
     }
 
-    fun findKeysWithPrefix(prefix: String, count: Long = 100): Set<String> {
+    private fun findKeysWithPrefix(redis: StringRedisTemplate, prefix: String, count: Long = 100): Set<String> {
         val keys = mutableSetOf<String>()
         log.info { "Searching Redis for keys with prefix [$prefix]" }
         val scanOptions = ScanOptions.scanOptions().match("$prefix*").count(count).build()
@@ -337,15 +376,21 @@ Reply with the numbers of the covered points."""
     }
 
     /**
-     * Gives an older study what it's missing (events, key points), leaving its questions as they are,
-     * so the answers players already gave still match
+     * Generates another study of a chapter for players who have done the earlier ones: fresh questions, and fresh
+     * events where the chapter has enough, but the first study's key points and model answer, as the chapter's core
+     * doesn't change
      */
-    fun complete(study: Study): Study {
-        log.info { "Study [${study.passageKey}] is missing events or key points: generating them" }
-        val content = studyContent(study.passageKey, chapter(study.passageKey))
+    fun laterStudy(first: Study, earlier: List<Study>, version: Int): Study {
+        val chapter = chapter(first.passageKey)
+        val content = studyContent(first.passageKey, chapter, laterPrompt(earlier))
 
-        if (study.events.isEmpty()) attach(study, content.events)
-        if (study.points.isEmpty()) attachPoints(study, content.points, content.summary)
+        val study = Study(first.passageKey, version = version)
+        val questions = content.questions.map { shuffle(it) }
+        questions.forEach { it.study = study }
+        study.questions = questions
+        attach(study, content.events)
+        attachPoints(study, first.points.map { KeyPoint(it.text, it.clue) }, first.goldenSummary)
+
         return study
     }
 
@@ -373,6 +418,14 @@ Reply with the numbers of the covered points."""
         study.goldenSummary = summary
     }
 
+    /** How many studies a chapter can have, by its length */
+    fun maxStudies(passageKey: String): Int {
+        val books = bible.getTestaments()!!.flatMap { it.getDivisions()!! }.flatMap { it.getBooks()!! }
+        val (book, number) = chapterOf(books, passageKey)
+            ?: throw IllegalArgumentException("No chapter matches study key [$passageKey]")
+        return studiesFor(book.getVerses()!![number - 1])
+    }
+
     private fun chapter(passageKey: String): Chapter {
         val books = bible.getTestaments()!!.flatMap { it.getDivisions()!! }.flatMap { it.getBooks()!! }
         val (book, number) = chapterOf(books, passageKey)
@@ -383,10 +436,11 @@ Reply with the numbers of the covered points."""
     }
 
     /** Generates study questions and events, with retries for malformed responses */
-    private fun studyContent(passageKey: String, chapter: Chapter): StudyContent {
+    private fun studyContent(passageKey: String, chapter: Chapter, later: String = ""): StudyContent {
         log.info { "Asking OpenAI for study [${chapter.reference}]" }
         val devPrompt: String = chat.getStudy()!!.getPromptDeveloper()!!
-        val userPrompt: String = summaryPrompt(chat.getStudy()!!.getPromptUser()!!, chapter.reference, chapter.text)
+        val userPrompt: String = summaryPrompt(chat.getStudy()!!.getPromptUser()!!, chapter.reference, chapter.text) +
+            eventsPrompt(chapter.verseCount) + later
 
         repeat(STUDY_ATTEMPTS) { attempt ->
             val tries = "attempt ${attempt + 1} of $STUDY_ATTEMPTS"
