@@ -33,7 +33,21 @@ class StudyController(private val service: StudyService) {
         }
     }
 
-    /** Returns the summary grade for a given passage */
+    /** Returns which of a study's key points a summary covers, as positions from 0 */
+    @GetMapping("/summary/{passageKey}")
+    fun checkSummary(
+        @RequestParam("text") text: String,
+        @PathVariable passageKey: String): ResponseEntity<Any> {
+        return try {
+            log.info { "Summary check received for $passageKey" }
+            ResponseEntity.ok(mapOf("covered" to service.checkSummary(text, passageKey)))
+        } catch (e: Exception) {
+            log.error { e.message }
+            ResponseEntity.status(502).body(mapOf("error" to "Couldn't check the summary"))
+        }
+    }
+
+    /** Returns the summary grade for a given passage: retired, for webapps from before key points */
     @GetMapping("/grade/{passageKey}")
     fun getSummaryGrade(
         @RequestParam("summary") summary: String,

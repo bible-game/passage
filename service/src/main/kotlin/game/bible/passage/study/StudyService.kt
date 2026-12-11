@@ -22,14 +22,16 @@ class StudyService(
         val entry = repository.findByPassageKey(passageKey)
 
         return if (entry.isPresent) {
-            entry.get()
+            val study = entry.get()
+            if (study.events.isEmpty() || study.points.isEmpty()) completed(study) else study
 
         } else generateStudy(passageKey)
     }
 
-    /** Grades a summary for a given passage */
+    /** Grades a summary for a given passage: retired, kept only for the webapp until it ships event ordering */
     fun grade(summary: String, passageKey: String): Pair<Int, String> {
         val golden = retrieveStudy(passageKey).goldenSummary
+        if (golden.isBlank()) return Pair(0, "")  // studies written since event ordering have no chapter summary
 
         val userVector = generator.embedding(summary)
 
@@ -66,6 +68,21 @@ class StudyService(
         }
 
         return Pair(grade, message)
+    }
+
+    /** Which of a study's key points a summary covers, as positions from 0 */
+    fun checkSummary(summary: String, passageKey: String): List<Int> {
+        return generator.coveredPoints(retrieveStudy(passageKey).points, summary)
+    }
+
+    /** Adds events and key points to a study that predates them; without them, its questions still stand */
+    private fun completed(study: Study): Study {
+        return try {
+            repository.save(generator.complete(study))
+        } catch (e: Exception) {
+            log.error { "Couldn't complete study [${study.passageKey}]: ${e.message}" }
+            study
+        }
     }
 
     /** Generates and saves a study */

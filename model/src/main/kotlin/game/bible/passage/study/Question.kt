@@ -20,7 +20,9 @@ class Question @JsonCreator constructor(
     @JsonProperty("optionOne") val optionOne:     String,
     @JsonProperty("optionTwo") val optionTwo:     String,
     @JsonProperty("optionThree") val optionThree: String,
-    @JsonProperty("correct") val correct:         String
+    @JsonProperty("correct") val correct:         String,
+    /** Where in the chapter the answer is found, e.g. "12-14" */
+    @JsonProperty("verses") val verses:           String? = null
 ) : BaseEntity() {
 
     @ManyToOne
@@ -28,5 +30,5 @@ class Question @JsonCreator constructor(
     @JsonBackReference("study_questions")
     var study: Study? = null
 
-    constructor() : this("", "", "", "", "")
+    constructor() : this("", "", "", "", "", null)
 }
