@@ -19,10 +19,13 @@ class FeedbackController(private val service: FeedbackService) {
 
     /** Accepts user feedback on generated content */
     @PostMapping
-    fun feedback(@RequestBody feedback: Feedback): ResponseEntity<Boolean> {
+    fun feedback(@RequestBody feedback: Feedback): ResponseEntity<Map<String, Any>> {
         log.info { "Feedback request received for passage: ${feedback.passageKey}" }
-        val success = service.process(feedback)
-
-        return ResponseEntity.ok(success)
+        return try {
+            ResponseEntity.ok(mapOf("success" to service.process(feedback)))
+        } catch (e: FeedbackUnavailableException) {
+            log.warn { e.message }
+            ResponseEntity.status(503).body(mapOf("success" to false, "error" to "Feedback isn't available right now."))
+        }
     }
 }

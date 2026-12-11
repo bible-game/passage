@@ -5,6 +5,8 @@ import game.bible.passage.context.PreContextRepository
 import game.bible.passage.feedback.Prompt.PRE_CONTEXT
 import game.bible.passage.feedback.Sentiment.NEGATIVE
 import io.github.oshai.kotlinlogging.KotlinLogging
+import org.springframework.beans.factory.ObjectProvider
+import org.springframework.dao.DataAccessException
 import org.springframework.data.redis.core.StringRedisTemplate
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
@@ -17,7 +19,8 @@ private val log = KotlinLogging.logger {}
  */
 @Service
 class FeedbackService(
-    private val redis: StringRedisTemplate,
+    /** Absent while Redis is switched off (in every profile, by application.yml): feedback then can't be acted on */
+    private val redis: ObjectProvider<StringRedisTemplate>,
     private val generationService: GenerationService,
     private val preContextRepository: PreContextRepository
 ) {
@@ -27,9 +30,14 @@ class FeedbackService(
         log.info { "Received [${feedback.sentiment}] feedback on [${feedback.prompt}] generation type" }
 
         if (feedback.sentiment == NEGATIVE) {
+            val redis = redis.ifAvailable ?: throw FeedbackUnavailableException("Feedback isn't being taken here: no Redis is configured")
             val comment = feedback.comment ?: "I don't like it"
             val newPrompt = generationService.feedbackPrompt(comment, feedback.prompt)
-            redis.opsForValue().set("${feedback.prompt}:${System.currentTimeMillis()}", newPrompt)
+            try {
+                redis.opsForValue().set("${feedback.prompt}:${System.currentTimeMillis()}", newPrompt)
+            } catch (e: DataAccessException) {
+                throw FeedbackUnavailableException("Feedback couldn't be saved: Redis can't be reached (${e.message})")
+            }
 
             // TODO: Implement for other prompt types
             if (feedback.prompt == PRE_CONTEXT)
@@ -39,3 +47,6 @@ class FeedbackService(
         return true
     }
 }
+
+/** Feedback that can't be acted on where it's switched off or its store is down; the player is told so */
+class FeedbackUnavailableException(message: String) : RuntimeException(message)
